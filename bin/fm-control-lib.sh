@@ -498,6 +498,13 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
         *) printf 'unproven\tthe T3 server could not be reached to re-read thread %s' "$target" ;;
       esac
       ;;
+    orca)
+      # A stale handle only says the Orca runtime answering now did not issue
+      # it; a pty kept by another Orca runtime may still hold the agent. The
+      # secondmate respawn path guards that case by refusing a home whose Orca
+      # worktree still runs an agent (fm_backend_orca_worktree_agent_state).
+      printf 'unproven\tan Orca terminal handle the running Orca no longer knows does not prove its pty and agent are gone'
+      ;;
     *)
       printf 'unproven\tbackend %s has no recovery-grade classifier, so absence cannot be proven on it at all' "'$backend'"
       ;;
