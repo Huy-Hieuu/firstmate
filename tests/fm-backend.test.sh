@@ -1029,7 +1029,7 @@ test_backend_capability_refuses_unknown_names() {
   if command -v zsh >/dev/null 2>&1; then
     out=$(zsh -c "source '$ROOT/bin/fm-backend.sh' && fm_backend_capability orca keys && fm_backend_capable herdr push && ! fm_backend_capable tmux push" 2>&1) \
       || fail "fm_backend_capability must answer under zsh too: $out"
-    [ "$out" = 'Enter C-c' ] || fail "zsh should read orca keys as 'Enter C-c', got '$out'"
+    [ "$out" = 'Escape Enter C-c C-u' ] || fail "zsh should read orca keys as 'Escape Enter C-c C-u', got '$out'"
   fi
   pass "fm_backend_capability: unknown backends, unknown capabilities, and malformed answers are refused with an error, never answered by default"
 }
