@@ -1446,6 +1446,30 @@ test_dispatcher_sources_orca_and_routes_primitives() {
   pass "fm-backend dispatcher: accepts orca and routes capture through bin/backends/orca.sh"
 }
 
+# Detaching an Orca UI tab marks its terminal orphaned while the pty stays
+# connected and the agent keeps running, so orphaned alone must never read as
+# death; only an orphaned terminal that also lost its connection is missing.
+test_agent_state_orphaned_terminal_follows_connection() {
+  local out
+  orca_case agent-state-orphaned-connected
+  printf '{"ok":true,"result":{"terminal":{"orphaned":true,"connected":true,"ptyId":"pty-7"}}}\n' > "$RESP/1.out"
+  printf '{"ok":true,"result":{"worktrees":[{"worktreeId":"wt-1","sessions":[{"sessionId":"pty-7","pid":4242},{"sessionId":"pty-8","pid":5353}]}]}}\n' > "$RESP/2.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"
+      fm_backend_orca_session_state() { if [ "$1" = 4242 ]; then printf alive; else printf dead; fi; }
+      fm_backend_orca_agent_state term-7' "$ROOT" )
+  [ "$out" = alive ] || fail "an orphaned but connected terminal running an agent should read alive, got '$out'"
+
+  orca_case agent-state-orphaned-disconnected
+  printf '{"ok":true,"result":{"terminal":{"orphaned":true,"connected":false,"ptyId":"pty-7"}}}\n' > "$RESP/1.out"
+  out=$( PATH="$FB:$PATH" FM_ORCA_LOG="$LOG" FM_ORCA_RESPONSES="$RESP" \
+    bash -c '. "$0/bin/backends/orca.sh"
+      fm_backend_orca_session_state() { printf alive; }
+      fm_backend_orca_agent_state term-7' "$ROOT" )
+  [ "$out" = missing ] || fail "an orphaned terminal that is not connected should read missing, got '$out'"
+  pass "fm_backend_orca_agent_state: orphaned reads alive while connected and missing once disconnected"
+}
+
 # Orca issues the worktree id and firstmate records it verbatim, so the id's
 # shape belongs to Orca and has already changed once: the atom form older
 # records carry became today's "<repo-id>::<absolute-path>" compound, whose
@@ -1633,6 +1657,7 @@ test_remove_worktree_refuses_empty_id
 test_remove_worktree_rejects_orca_error_json
 test_worktree_path_resolves_id
 test_dispatcher_sources_orca_and_routes_primitives
+test_agent_state_orphaned_terminal_follows_connection
 test_json_get_ignores_undocumented_terminal_id_shapes
 test_worktree_and_terminal_helpers_parse_json
 test_worktree_create_removes_worktree_when_path_missing
