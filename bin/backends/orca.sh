@@ -623,12 +623,13 @@ for (const w of data.result.worktrees) {
 
 # fm_backend_orca_agent_state: recovery-grade agent state for one terminal (see
 # bin/fm-backend.sh's fm_backend_agent_state for the vocabulary). `orca terminal
-# show` names the terminal's pty; a closed or exited terminal reads
-# `orphaned`, and a handle the running Orca no longer knows reads
-# `terminal_handle_stale` - both are `missing`. The pty's process is then
-# located in Orca's session inventory and classified by its foreground process
-# group (fm_backend_orca_session_state). A connected pty with no inventory
-# entry, or any read that fails, is `unreadable`, never death.
+# show` names the terminal's pty. A handle the running Orca no longer knows
+# (`terminal_handle_stale`, `terminal_not_found`), or an `orphaned` terminal
+# that is no longer `connected`, is `missing`; an orphaned terminal that is
+# still connected only lost its UI tab and is checked like any other. The pty's
+# process is then located in Orca's session inventory and classified by its
+# foreground process group (fm_backend_orca_session_state). A connected pty
+# with no inventory entry, or any read that fails, is `unreadable`, never death.
 fm_backend_orca_agent_state() {  # <terminal-id>
   local terminal=$1 out shown pty pids pid
   fm_backend_orca_tool_check 2>/dev/null || { printf 'unreadable'; return 0; }
@@ -644,7 +645,7 @@ if (data.ok === false) {
 }
 const t = (data.result || {}).terminal;
 if (!t || typeof t !== "object") { console.log("unreadable"); process.exit(0); }
-if (t.orphaned === true) { console.log("missing"); process.exit(0); }
+if (t.orphaned === true && t.connected !== true) { console.log("missing"); process.exit(0); }
 if (typeof t.ptyId !== "string" || !t.ptyId || /[\t\n]/.test(t.ptyId)) { console.log("unreadable"); process.exit(0); }
 console.log("pty\t" + t.ptyId);
 ') || shown=unreadable
