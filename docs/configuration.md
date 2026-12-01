@@ -3931,7 +3931,7 @@ The two read files use different parsing rules:
 
 Runtime tuning via environment variables (defaults shown):
 
-The [SSH transport header](../bin/fm-on.sh) owns the defaults and accepted values for `FM_SSH_CONNECT_TIMEOUT`, `FM_SSH_ALIVE_INTERVAL`, and `FM_SSH_ALIVE_COUNT_MAX`.
+The [SSH transport header](../bin/fm-on.sh) owns the defaults and accepted values for `FM_SSH_CONNECT_TIMEOUT`, `FM_SSH_ALIVE_INTERVAL`, `FM_SSH_ALIVE_COUNT_MAX`, and the whole-call bound `FM_SSH_CALL_TIMEOUT`, which the watcher sets to 60 seconds when unset.
 
 Pi worker model-stream observation is optional.
 Set `FM_STREAM_SILENT_MAX_SECS=300` before launching workers and their watcher to inspect a foreground request that stops producing substantive content for five minutes.

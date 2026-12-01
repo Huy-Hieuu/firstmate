@@ -475,6 +475,14 @@ case "$SECONDMATE_LIVENESS_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_SECS=60 ;
 # Per-relaunch wall-clock bound, so a wedged spawn cannot stall the poll.
 SECONDMATE_LIVENESS_TIMEOUT=${FM_SECONDMATE_LIVENESS_TIMEOUT:-}
 case "$SECONDMATE_LIVENESS_TIMEOUT" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_TIMEOUT=120 ;; esac
+# Every remote secondmate call this watcher makes, directly or through a
+# library or child script, crosses bin/fm-on.sh, whose header owns
+# FM_SSH_CALL_TIMEOUT. Exporting a bound here makes a host that accepts ssh
+# but never answers read as unreachable for that one mate instead of stopping
+# every other check behind it.
+FM_SSH_CALL_TIMEOUT=${FM_SSH_CALL_TIMEOUT:-}
+case "$FM_SSH_CALL_TIMEOUT" in ''|*[!0-9]*|0*) FM_SSH_CALL_TIMEOUT=60 ;; esac
+export FM_SSH_CALL_TIMEOUT
 # Relaunch bound: at most this many automatic attempts per window per mate,
 # counted from the durable attempt ledger the shared library appends to. A mate
 # that keeps dying past the bound wakes once and is parked until a probe reads
