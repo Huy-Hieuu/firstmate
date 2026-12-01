@@ -863,6 +863,68 @@ test_remote_poll_probe_unreachable_preserves_route() {
   pass "poll probe: unreachable or inconclusive remote reads preserve the route"
 }
 
+# A remote that accepts ssh but never answers - `coder ssh` relaying to a
+# sleeping host - must not stop the watcher: the exported whole-call bound
+# turns the probe into this mate's unreachable verdict, reaps the ssh tree
+# (ProxyCommand stand-in included), and the cycle beats again.
+test_watcher_poll_survives_hanging_remote_within_bound() {
+  local w pids watch_pid started elapsed i pid seen=0
+  w=$(make_remote_probe_world watch-hang)
+  pids="$w/ssh.pids"
+  : > "$pids"
+  cat > "$w/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "${FM_FAKE_SSH_PIDS:?}"
+sleep 300 &
+printf '%s\n' "$!" >> "$FM_FAKE_SSH_PIDS"
+wait
+SH
+  chmod +x "$w/fakebin/ssh"
+  touch "$w/home/state/home-summary.json"
+  started=$SECONDS
+  FM_HOME="$w/home" FM_STATE_OVERRIDE="$w/home/state" FM_DATA_OVERRIDE="$w/home/data" \
+    FM_SSH_BIN="$w/fakebin/ssh" FM_FAKE_SSH_PIDS="$pids" FM_SSH_CALL_TIMEOUT=2 \
+    FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 FM_HOME_SUMMARY_INTERVAL=999999 \
+    "$ROOT/bin/fm-watch.sh" > "$w/watch.out" 2> "$w/watch.err" &
+  watch_pid=$!
+  i=0
+  while [ "$i" -lt 200 ]; do
+    kill -0 "$watch_pid" 2>/dev/null || break
+    if grep -Fq 'secondmate rsm1 liveness: remote host unavailable or endpoint state unknown; route preserved on lab-host' \
+      "$w/home/state/.watch-triage.log" 2>/dev/null; then
+      seen=1
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  elapsed=$((SECONDS - started))
+  if [ "$seen" -eq 1 ]; then
+    touch "$w/probed"
+    i=0
+    while [ "$i" -lt 100 ] && ! [ "$w/home/state/.last-watcher-beat" -nt "$w/probed" ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+  fi
+  kill "$watch_pid" 2>/dev/null || true
+  wait "$watch_pid" 2>/dev/null || true
+  [ "$seen" -eq 1 ] \
+    || fail "a hanging remote never resolved to unreachable: $(cat "$w/watch.out" "$w/watch.err" "$w/home/state/.watch-triage.log" 2>/dev/null)"
+  [ "$elapsed" -le 10 ] || fail "the watcher cycle took ${elapsed}s against a 2s ssh bound"
+  [ "$w/home/state/.last-watcher-beat" -nt "$w/probed" ] \
+    || fail "the watcher did not beat again after the hanging remote probe"
+  [ -s "$pids" ] || fail "the hanging remote was never called"
+  # A call in flight when the watcher was stopped ends at its own bound.
+  sleep 5
+  while IFS= read -r pid; do
+    ! kill -0 "$pid" 2>/dev/null || fail "the ssh bound left process $pid running"
+  done < "$pids"
+  [ ! -s "$w/home/state/.wake-queue" ] || fail "an unreachable remote probe queued a wake: $(cat "$w/home/state/.wake-queue")"
+  pass "watcher: a never-answering remote reads unreachable within the ssh bound and supervision keeps beating"
+}
+
 # make_remote_probe_world_rex <name>: the same remote probe world on a rex
 # route, whose fake ssh answers the doctor, the state verb, and the route verb
 # separately so a full-mode probe exercises readiness plus the route re-check.
@@ -1039,6 +1101,7 @@ test_relaunch_waits_for_other_mates_relaunch_lock
 test_sweep_refuses_relaunch_on_ledger_errors
 test_remote_poll_probe_maps_states
 test_remote_poll_probe_unreachable_preserves_route
+test_watcher_poll_survives_hanging_remote_within_bound
 test_remote_full_probe_rex_route
 test_remote_full_probe_rex_backend_drift
 test_remote_full_probe_rex_readiness_verdicts

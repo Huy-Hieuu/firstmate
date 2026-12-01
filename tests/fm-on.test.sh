@@ -258,6 +258,54 @@ elapsed_silent_peer=$(( $(date +%s) - start_silent_peer ))
 assert_contains "$silent_peer_out" 'timed out' "silent peer output did not indicate timeout: $silent_peer_out"
 pass "fm-on fails fast within bounded connect timeout against a silent loopback peer"
 
+# A transport that connects but never answers - the shape of a `coder ssh`
+# ProxyCommand relaying to a sleeping host - is beyond ConnectTimeout and
+# keepalives. FM_SSH_CALL_TIMEOUT bounds the whole call, reaps the ProxyCommand
+# stand-in child with ssh, and reads as unknown completion (255).
+HANG_PIDS="$TMP_ROOT/hang.pids"
+cat > "$FAKEBIN/ssh-hang" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" >> "${FM_FAKE_SSH_PIDS:?}"
+sleep 300 &
+printf '%s\n' "$!" >> "$FM_FAKE_SSH_PIDS"
+wait
+SH
+chmod +x "$FAKEBIN/ssh-hang"
+: > "$HANG_PIDS"
+start_hang=$SECONDS
+set +e
+hang_out=$(FM_SSH_BIN="$FAKEBIN/ssh-hang" FM_FAKE_SSH_PIDS="$HANG_PIDS" FM_SSH_CALL_TIMEOUT=2 \
+  fm_on ios fm-probe-two.sh 2>&1)
+hang_rc=$?
+set -e
+elapsed_hang=$((SECONDS - start_hang))
+[ "$hang_rc" -eq 255 ] || fail "a hanging transport did not read as unknown completion (got $hang_rc, out: $hang_out)"
+[ "$elapsed_hang" -le 6 ] || fail "a hanging transport outlived its 2s whole-call bound (${elapsed_hang}s)"
+assert_contains "$hang_out" 'did not finish within FM_SSH_CALL_TIMEOUT=2s' "the bound did not explain itself: $hang_out"
+[ "$(wc -l < "$HANG_PIDS" | tr -d ' ')" -eq 2 ] || fail "the hanging transport did not record ssh and its child: $(cat "$HANG_PIDS")"
+while IFS= read -r hang_pid; do
+  ! kill -0 "$hang_pid" 2>/dev/null || fail "the bound left ssh-tree process $hang_pid running"
+done < "$HANG_PIDS"
+pass "fm-on bounds a never-answering transport and reaps its whole process tree"
+
+cat > "$FAKEBIN/ssh-exit-124" <<'SH'
+#!/usr/bin/env bash
+exit 124
+SH
+chmod +x "$FAKEBIN/ssh-exit-124"
+set +e
+FM_SSH_BIN="$FAKEBIN/ssh-exit-124" FM_SSH_CALL_TIMEOUT=30 fm_on ios fm-probe-two.sh >/dev/null 2>&1
+quick_124_rc=$?
+CALL_TIMEOUT_ZERO_OUT=$(FM_SSH_CALL_TIMEOUT=0 fm_on ios fm-probe-two.sh 2>&1)
+CALL_TIMEOUT_ZERO_RC=$?
+set -e
+[ "$quick_124_rc" -eq 124 ] || fail "a remote exit 124 well inside the bound was not passed through (got $quick_124_rc)"
+[ "$CALL_TIMEOUT_ZERO_RC" -eq 1 ] || fail "a zero FM_SSH_CALL_TIMEOUT was accepted (got exit $CALL_TIMEOUT_ZERO_RC)"
+assert_contains "$CALL_TIMEOUT_ZERO_OUT" 'FM_SSH_CALL_TIMEOUT must be a positive integer' "invalid call bound did not explain its constraint"
+out=$(FM_SSH_CALL_TIMEOUT=30 fm_on ios fm-probe-two.sh)
+assert_contains "$out" "home=$REMOTE_HOME" "a bounded call did not complete normally"
+pass "fm-on's whole-call bound passes a fast remote 124 and a normal call through and rejects zero"
+
 out=$(TOP_SECRET='must-not-cross' fm_on remote-mac fm-probe-two.sh)
 assert_contains "$out" "home=$REMOTE_HOME" "remote FM_HOME was not explicit"
 assert_contains "$out" "root=$REMOTE_ROOT" "remote root was not explicit"
