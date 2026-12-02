@@ -96,7 +96,7 @@
 #   first in the private launch-brief overlay, including the exact task-owned
 #   steering inbox. This never rewrites a project's instruction files or a
 #   secondmate's charter.
-#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>] [--backend orca]
+#        fm-spawn.sh <task-id> --relaunch [--harness <name>] [--model <name>] [--effort <level>] [--account <entry>] [--backend orca|rex]
 #   --relaunch launches a replacement agent for an EXISTING task into that
 #   task's own recorded worktree, reusing its recorded endpoint when that
 #   endpoint still exists, instead of creating either from scratch. It is
@@ -108,10 +108,12 @@
 #   validated state/<id>.meta, so --scout, --secondmate, a project positional,
 #   and batch pairs are all refused alongside it; only harness, model, effort,
 #   and a declared Claude or Codex account may change, which is what makes a
-#   harness switch one ordinary relaunch. --backend orca is the one backend move: a
-#   secondmate recorded on tmux whose agent reads `dead` gets a fresh terminal in
-#   its home's Orca project, the republished record rebinds to it, and its old
-#   tmux window is then closed; any other kind or backend pair is refused, and
+#   harness switch one ordinary relaunch. --backend is a backend move, only for a
+#   secondmate whose agent reads `dead`: tmux -> orca or orca -> rex
+#   (fm_control_backend_move_supported). It opens one fresh endpoint in the home
+#   on the new backend, the republished record rebinds to it, and the old tmux
+#   window or Orca terminal is then closed (never the home or its Orca project);
+#   any other kind or backend pair is refused, and
 #   naming the recorded backend changes nothing. It refuses unless the
 #   recorded endpoint is positively agent-free on a backend with both a
 #   recovery-grade agent-state classifier and replacement-agent support
@@ -1331,7 +1333,7 @@ esac
 # task's own durable record below. Contradicting it on the command line is a
 # refusal rather than a silently-ignored flag. --backend is the one exception:
 # naming another backend asks for the backend move the relaunch block below
-# validates against the record (a secondmate from tmux to orca only).
+# validates against the record (fm_control_backend_move_supported).
 if [ "$RELAUNCH" -eq 1 ]; then
   [ "$KIND_SET" -eq 0 ] || {
     echo "error: --relaunch reuses the task's recorded kind; --scout/--secondmate cannot override it" >&2
@@ -1782,6 +1784,7 @@ spawn_remote_secondmate() {
 
 BACKEND=
 ORCA_ABORT_CLEANUP=0
+REX_MOVE_ABORT_CLEANUP=0
 ORCA_WORKTREE_ID=
 ORCA_TERMINAL=
 SPARSE=
@@ -1895,14 +1898,49 @@ spawn_orca_reclaim_launch_file() {
   return 1
 }
 
+# A task's Rex block, opened where a fresh spawn puts it. A --secondmate launch
+# stands up the OTHER home's own Rex session, so it shadows FM_HOME for the
+# session label exactly as herdr does, and the session lock follows the shadowed
+# home too, so the secondmate's own cleanup serializes against this launch on
+# the same lock file; every other kind goes beside this launcher
+# (bin/backends/rex.sh owns placement). <mode> is fm_backend_rex_create_task's.
+spawn_rex_task_open() {  # <spawn|reclaim>
+  fm_backend_rex_container_ensure || exit 1
+  FM_REX_TASK_SERVER=$(fm_backend_rex_server_endpoint) || {
+    echo "error: could not read the Rex server endpoint to record for $W" >&2
+    exit 1
+  }
+  REX_LABEL_HOME=$FM_HOME
+  REX_LABEL_ROOT=$FM_ROOT
+  REX_LABEL_STATE=$STATE
+  REX_LAUNCHER_RELATIONSHIP=launcher-home
+  if [ "$KIND" = secondmate ]; then
+    REX_LABEL_HOME=$PROJ_ABS
+    REX_LABEL_ROOT=$PROJ_ABS
+    REX_LABEL_STATE=$PROJ_ABS/state
+    REX_LAUNCHER_RELATIONSHIP=other-home
+  fi
+  REX_TASK_IDS=$(FM_HOME="$REX_LABEL_HOME" FM_ROOT="$REX_LABEL_ROOT" STATE="$REX_LABEL_STATE" fm_backend_rex_create_task "$W" "$PROJ_ABS" "$REX_LAUNCHER_RELATIONSHIP" "$1") || exit 1
+  read -r FM_REX_TASK_SESSION_ID FM_REX_TASK_WINDOW_ID FM_REX_TASK_BLOCK_ID <<EOF
+$REX_TASK_IDS
+EOF
+  if [ -z "$FM_REX_TASK_SESSION_ID" ] || [ -z "$FM_REX_TASK_BLOCK_ID" ]; then
+    echo "error: rex did not return a session/block id for $W" >&2
+    exit 1
+  fi
+  T=$(fm_backend_rex_target "$FM_REX_TASK_SESSION_ID" "$FM_REX_TASK_BLOCK_ID")
+}
+
 spawn_abort_cleanup() {
   local status=$?
-  if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
-    [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
+  # A replacement record already moved into place is published, so neither its
+  # wiring nor a moved secondmate's new endpoint is this cleanup's to undo.
+  if [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
     [ ! -e "$SPAWN_META_TMP" ] &&
     [ ! -L "$SPAWN_META_TMP" ]; then
     RELAUNCH_REPLACEMENT_PENDING=0
+    REX_MOVE_ABORT_CLEANUP=0
   fi
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ]; then
     RELAUNCH_REPLACEMENT_PENDING=0
@@ -1981,6 +2019,18 @@ spawn_abort_cleanup() {
             true
         fi
       fi
+    fi
+  fi
+  # A secondmate's orca-to-rex move whose record was never published: close the
+  # one Rex block it opened, under the home's own session identity, so the mate
+  # stays on Orca with its record unchanged and nothing new left behind.
+  if [ "$REX_MOVE_ABORT_CLEANUP" = 1 ]; then
+    REX_MOVE_ABORT_CLEANUP=0
+    if FM_HOME="$REX_LABEL_HOME" FM_ROOT="$REX_LABEL_ROOT" STATE="$REX_LABEL_STATE" \
+      fm_backend_kill rex "$T" 2>/dev/null; then
+      SPAWN_ENDPOINT_CLOSED=1
+    else
+      echo "warning: the aborted move of secondmate $ID left its new Rex block $T open; close it by hand" >&2
     fi
   fi
   # Nothing has run in a leased slot or secondmate home until T3 accepts the
@@ -2688,7 +2738,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
     dead) ;;
     missing) RELAUNCH_REBIND=1 ;;
     *)
-      echo "error: task $ID's endpoint reads '$RELAUNCH_STATE'; a relaunch requires a positively agent-free endpoint (stop the agent first with bin/fm-control.sh $ID exit)" >&2
+      relaunch_remedy="stop the agent first with bin/fm-control.sh $ID exit"
+      [ "$BACKEND:$RELAUNCH_STATE" != orca:unreadable ] ||
+        relaunch_remedy="open the Orca app so its terminals can be read, then retry"
+      echo "error: task $ID's endpoint reads '$RELAUNCH_STATE'; a relaunch requires a positively agent-free endpoint ($relaunch_remedy)" >&2
       exit 1
       ;;
   esac
@@ -2705,22 +2758,23 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: secondmate $ID's recorded endpoint is gone; its recovery is owned by the secondmate respawn path, not by relaunch (run bin/fm-spawn.sh $ID --secondmate, or let the session-start liveness sweep do it)" >&2
     exit 1
   fi
-  # --backend on a relaunch is the one supported backend move: a secondmate
-  # whose tmux agent is proven stopped (`dead` above; a tmux `missing` can
-  # never be proven) is relaunched in a fresh Orca terminal in its home, the
-  # published record rebinds to it, and the old tmux window is closed only
-  # after that record is in place. Naming the recorded backend is a no-op.
+  # --backend on a relaunch is a backend move, supported only for a secondmate
+  # whose agent is proven stopped (`dead` above; a tmux `missing` can never be
+  # proven, nor an Orca one): tmux -> orca or orca -> rex. The new runtime is
+  # proven ready, the replacement opens as one fresh endpoint in the home, the
+  # published record rebinds to it, and the old endpoint is closed only after
+  # that record is in place. Naming the recorded backend is a no-op.
   RELAUNCH_SWITCH_OLD_TARGET=
+  RELAUNCH_SWITCH_OLD_BACKEND=
   if [ "$BACKEND_SET" -eq 1 ] && [ "$BACKEND_ARG" != "$BACKEND" ]; then
-    if [ "$KIND" != secondmate ] || [ "$BACKEND" != tmux ] || [ "$BACKEND_ARG" != orca ]; then
-      echo "error: --relaunch --backend $BACKEND_ARG would move $KIND $ID off its recorded $BACKEND backend; the only supported backend move is a secondmate from tmux to orca" >&2
+    if ! fm_control_backend_move_supported "$KIND" "$BACKEND" "$BACKEND_ARG"; then
+      echo "error: --relaunch --backend $BACKEND_ARG would move $KIND $ID off its recorded $BACKEND backend; $FM_CONTROL_BACKEND_MOVES" >&2
       exit 1
     fi
     RELAUNCH_SWITCH_OLD_TARGET=$RELAUNCH_TARGET
+    RELAUNCH_SWITCH_OLD_BACKEND=$BACKEND
     BACKEND=$BACKEND_ARG
-    fm_backend_validate_spawn "$BACKEND" || exit 1
-    fm_backend_source "$BACKEND" || exit 1
-    fm_backend_runtime_check "$BACKEND" || exit 1
+    fm_control_backend_move_ready "$BACKEND" || exit 1
     RELAUNCH_REBIND=1
   fi
   if [ "$BACKEND" = orca ]; then
@@ -5223,6 +5277,16 @@ if [ "$RELAUNCH" -eq 1 ]; then
     # tmux window is closed after the record below is published.
     spawn_orca_home_terminal_open
     SES=
+  elif [ -n "$RELAUNCH_SWITCH_OLD_TARGET" ]; then
+    # A secondmate's orca-to-rex move (the relaunch block above): one fresh
+    # block in the home's own Rex session, exactly where a fresh --secondmate
+    # spawn puts it. Reclaim mode replaces a bare-shell husk an earlier refused
+    # move left behind. The block is the abort cleanup's to close until the
+    # record below is published; the old Orca terminal is closed after that.
+    spawn_rex_task_open reclaim
+    REX_MOVE_ABORT_CLEANUP=1
+    SES=${T%%:*}
+    WT_TARGET=$T
   elif [ "$BACKEND" = rex ]; then
     # The recorded endpoint is authoritatively gone, so there is nothing to
     # adopt: create ONE fresh endpoint for the same task, opened directly in the
@@ -5274,8 +5338,8 @@ EOF
     #
     # Herdr reaches here only on a PROVEN-gone pane: its every read is scoped to
     # the session the record names (fm_control_endpoint_absence_verdict owns
-    # that argument). tmux, Orca, and every secondmate other than the tmux-to-
-    # orca move were already refused, and rex and that move took the branches
+    # that argument). tmux, Orca, and every secondmate other than a backend
+    # move were already refused, and rex and both moves took the branches
     # above, so there is no dispatch left to make.
     #
     # This deliberately uses the FLAT container shape rather than Herdr's
@@ -5601,37 +5665,7 @@ EOF
     fi
     T="$FM_PASEO_TASK_TERMINAL_ID:$FM_PASEO_TASK_WORKSPACE_ID"
     ;;
-  rex)
-    # A --secondmate launch stands up the OTHER home's own Rex session, so it
-    # shadows FM_HOME for the session label exactly as herdr does; every other
-    # kind goes beside this launcher (bin/backends/rex.sh owns placement).
-    fm_backend_rex_container_ensure || exit 1
-    FM_REX_TASK_SERVER=$(fm_backend_rex_server_endpoint) || {
-      echo "error: could not read the Rex server endpoint to record for $W" >&2
-      exit 1
-    }
-    # The session lock follows the shadowed home too, so the secondmate's own
-    # cleanup serializes against this launch on the same lock file.
-    REX_LABEL_HOME=$FM_HOME
-    REX_LABEL_ROOT=$FM_ROOT
-    REX_LABEL_STATE=$STATE
-    REX_LAUNCHER_RELATIONSHIP=launcher-home
-    if [ "$KIND" = secondmate ]; then
-      REX_LABEL_HOME=$PROJ_ABS
-      REX_LABEL_ROOT=$PROJ_ABS
-      REX_LABEL_STATE=$PROJ_ABS/state
-      REX_LAUNCHER_RELATIONSHIP=other-home
-    fi
-    REX_TASK_IDS=$(FM_HOME="$REX_LABEL_HOME" FM_ROOT="$REX_LABEL_ROOT" STATE="$REX_LABEL_STATE" fm_backend_rex_create_task "$W" "$PROJ_ABS" "$REX_LAUNCHER_RELATIONSHIP") || exit 1
-    read -r FM_REX_TASK_SESSION_ID FM_REX_TASK_WINDOW_ID FM_REX_TASK_BLOCK_ID <<EOF
-$REX_TASK_IDS
-EOF
-    if [ -z "$FM_REX_TASK_SESSION_ID" ] || [ -z "$FM_REX_TASK_BLOCK_ID" ]; then
-      echo "error: rex did not return a session/block id for $W" >&2
-      exit 1
-    fi
-    T=$(fm_backend_rex_target "$FM_REX_TASK_SESSION_ID" "$FM_REX_TASK_BLOCK_ID")
-    ;;
+  rex) spawn_rex_task_open spawn ;;
   tern)
     TERN_SESSION_ID=$(fm_backend_tern_container_ensure) || exit 1
     TERN_TASK_IDS=$(fm_backend_tern_create_task "$W" "$PROJ_ABS") || exit 1
@@ -7811,14 +7845,16 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
   SPAWN_META_TMP=
-  # A secondmate's move onto Orca: the published record now names the new
-  # terminal, so it is no longer the abort cleanup's to close, and the old tmux
-  # window - its agent already proven stopped - is closed. A window that will not
-  # close is only a leftover shell, named so it can be closed by hand.
+  # A secondmate's backend move: the published record now names the new
+  # endpoint, so it is no longer the abort cleanup's to close, and the old tmux
+  # window or Orca terminal - its agent already proven stopped - is closed. Only
+  # that terminal: an Orca home's project registration and the home stay. One
+  # that will not close is only a leftover shell, named so it can be closed by hand.
   if [ -n "${RELAUNCH_SWITCH_OLD_TARGET:-}" ]; then
     ORCA_ABORT_CLEANUP=0
-    fm_backend_kill tmux "$RELAUNCH_SWITCH_OLD_TARGET" 2>/dev/null ||
-      echo "warning: secondmate $ID moved to Orca, but its old tmux window $RELAUNCH_SWITCH_OLD_TARGET could not be closed; close it by hand" >&2
+    REX_MOVE_ABORT_CLEANUP=0
+    fm_backend_kill "$RELAUNCH_SWITCH_OLD_BACKEND" "$RELAUNCH_SWITCH_OLD_TARGET" 2>/dev/null ||
+      echo "warning: secondmate $ID moved to $BACKEND, but its old $RELAUNCH_SWITCH_OLD_BACKEND endpoint $RELAUNCH_SWITCH_OLD_TARGET could not be closed; close it by hand" >&2
   fi
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.

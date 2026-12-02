@@ -619,7 +619,7 @@ Paseo and tern stay explicit-only because their runtime markers leak into every 
 
 Any value other than `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, or `hc` is rejected until another adapter is implemented and verified.
 `fm-spawn.sh` accepts `tmux`, `herdr`, `zellij`, `orca`, `cmux`, `paseo`, `rex`, `t3code`, `tern`, and `hc` for ship and scout tasks; `backend=cmux`, `backend=paseo`, `backend=tern`, and `backend=hc` all still refuse `--secondmate` until secondmate launch semantics are designed for each, while `backend=t3code` supports secondmates and runs only the `claude` and `codex` harnesses.
-`backend=orca` supports secondmates by opening one terminal in the secondmate home's own Orca project, and `bin/fm-control.sh <id> relaunch --backend orca` moves an existing tmux secondmate onto it ([`docs/orca-backend.md`](orca-backend.md#secondmates)).
+`backend=orca` supports secondmates by opening one terminal in the secondmate home's own Orca project; `bin/fm-control.sh <id> relaunch --backend orca` moves an existing tmux secondmate onto it, and `--backend rex` moves an Orca secondmate onto Rex ([`docs/agent-control.md`](agent-control.md#transactional-relaunch)).
 
 `codex-app` is not an accepted runtime backend yet; [`docs/codex-app-backend.md`](codex-app-backend.md) owns the Codex App boundary.
 

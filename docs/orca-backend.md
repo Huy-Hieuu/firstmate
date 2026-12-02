@@ -74,9 +74,9 @@ That never proves the agent gone, so `exit` and `relaunch` refuse it, and the se
 The respawn, like every Orca secondmate launch, refuses while any session in the home's Orca project still runs an agent or cannot be read, so a terminal whose handle went stale is never joined by a second supervisor.
 Retirement through `fm-teardown.sh` closes the terminal, removes the home, and then forgets the home's Orca project with `orca project setup-delete --force`, which keeps files on disk; a failure to forget only warns.
 
-An existing tmux secondmate moves to Orca in place with `bin/fm-control.sh <id> relaunch --backend orca`.
-The move proves the tmux agent stopped first, opens the Orca terminal, republishes the record on it, and only then closes the old tmux window ([`agent-control.md`](agent-control.md#transactional-relaunch)).
-It is the only backend move; ships and scouts keep the backend they were dispatched on.
+An existing tmux secondmate moves to Orca in place with `bin/fm-control.sh <id> relaunch --backend orca`, and an Orca secondmate moves to Rex with `--backend rex`.
+Both moves prove the old agent stopped first, open the new endpoint, republish the record on it, and only then close the old tmux window or Orca terminal ([`agent-control.md`](agent-control.md#transactional-relaunch)).
+They are the only backend moves; ships and scouts keep the backend they were dispatched on.
 
 ## Current lifecycle and safety
 

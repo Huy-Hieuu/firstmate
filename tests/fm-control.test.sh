@@ -724,8 +724,8 @@ test_hermes_profile_refusals_preserve_running_worker() {
   pass 'fm-control relaunch: Hermes profile model and gateway refusals preserve the current worker'
 }
 
-# The one supported backend move is a secondmate from tmux to orca; every other
-# pair has to refuse while the running agent is still untouched.
+# The supported backend moves are a secondmate from tmux to orca or from orca to
+# rex; every other pair has to refuse while the running agent is untouched.
 test_relaunch_backend_move_refuses_a_ship_before_stopping() {
   local dir out rc meta_before
   dir=$(new_case backend-move-ship)
@@ -734,18 +734,36 @@ test_relaunch_backend_move_refuses_a_ship_before_stopping() {
   meta_before=$(cat "$dir/home/state/t1.meta")
   out=$(run_control "$dir" t1 relaunch --backend orca --note x); rc=$?
   expect_code 1 "$rc" "a ship backend move should refuse"$'\n'"$out"
-  assert_contains "$out" "the only supported backend move is a secondmate from tmux to orca" \
-    "the refusal should name the one supported move"
+  assert_contains "$out" "the supported backend moves are a secondmate from tmux to orca or from orca to rex" \
+    "the refusal should name the supported moves"
   [ -z "$(literals "$dir")" ] && [ -z "$(keys_sent "$dir")" ] \
     || fail "a refused backend move must send the running agent nothing"
   [ "$(cat "$dir/home/state/t1.meta")" = "$meta_before" ] \
     || fail "a refused backend move must leave the task record unchanged"
   [ ! -e "$dir/home/state/t1.control-relaunch" ] \
     || fail "a refused backend move must open no relaunch transaction"
+  out=$(run_control "$dir" t1 relaunch --backend rex --note x); rc=$?
+  expect_code 1 "$rc" "a ship move to rex should refuse"$'\n'"$out"
+  [ -z "$(literals "$dir")" ] && [ -z "$(keys_sent "$dir")" ] \
+    || fail "a refused rex move must send the running agent nothing"
+  [ "$(cat "$dir/home/state/t1.meta")" = "$meta_before" ] \
+    || fail "a refused rex move must leave the task record unchanged"
   out=$(run_control "$dir" t1 exit --backend orca); rc=$?
   expect_code 1 "$rc" "--backend on exit should refuse"
   assert_contains "$out" "apply to 'relaunch' only" "--backend should be scoped to relaunch"
-  pass "fm-control relaunch --backend: a move other than secondmate tmux-to-orca refuses before the agent is stopped"
+  pass "fm-control relaunch --backend: a ship backend move refuses before the agent is stopped"
+}
+
+test_backend_move_pairs_are_exactly_the_supported_ones() {
+  fm_control_backend_move_supported secondmate tmux orca || fail "secondmate tmux-to-orca is supported"
+  fm_control_backend_move_supported secondmate orca rex || fail "secondmate orca-to-rex is supported"
+  ! fm_control_backend_move_supported secondmate rex orca || fail "secondmate rex-to-orca must refuse"
+  ! fm_control_backend_move_supported secondmate tmux rex || fail "secondmate tmux-to-rex must refuse"
+  ! fm_control_backend_move_supported secondmate orca herdr || fail "secondmate orca-to-herdr must refuse"
+  ! fm_control_backend_move_supported ship orca rex || fail "ship orca-to-rex must refuse"
+  ! fm_control_backend_move_supported scout orca rex || fail "scout orca-to-rex must refuse"
+  ! fm_control_backend_move_supported ship tmux orca || fail "ship tmux-to-orca must refuse"
+  pass "fm_control_backend_move_supported: only a secondmate's tmux-to-orca and orca-to-rex moves are accepted"
 }
 
 test_state_verified_backends_are_exactly_the_classifying_ones() {
@@ -1347,6 +1365,7 @@ test_unverified_state_backends_refuse_stop_verbs
 test_commandcode_relaunch_off_tmux_and_herdr_refuses_before_stopping
 test_hermes_profile_refusals_preserve_running_worker
 test_relaunch_backend_move_refuses_a_ship_before_stopping
+test_backend_move_pairs_are_exactly_the_supported_ones
 test_state_verified_backends_are_exactly_the_classifying_ones
 test_window_label_is_refused_with_the_exact_id
 test_explicit_endpoint_is_refused

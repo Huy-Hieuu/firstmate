@@ -120,6 +120,7 @@ Spawning, reclaiming, and that retirement share one home-wide lock (`state/.rex-
 
 `bin/fm-control.sh` `exit` and `relaunch` work on Rex; [`agent-control.md`](agent-control.md#reclaiming-a-task-whose-endpoint-is-gone) owns the recorded-server absence proof, stopped-server recovery, reclaim placement, and reclaim-only shell-husk cleanup.
 An ordinary spawn refuses any block carrying the task's scoped label.
+An Orca secondmate moves onto Rex with `bin/fm-control.sh <id> relaunch --backend rex`; [`agent-control.md`](agent-control.md#transactional-relaunch) owns that move.
 
 ## Attention marks
 

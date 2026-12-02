@@ -102,11 +102,13 @@ A relaunch does take one session reference when the endpoint's own runtime recor
 
 Switching harness is therefore one ordinary relaunch rather than a separate mechanism.
 
-Moving a secondmate from tmux to Orca is the one backend move, and it is the same transaction with `--backend orca`.
-The move is checked, and Orca's runtime proven ready, before the old agent is touched; a ship, a scout, or any other backend pair refuses there.
-The old tmux agent is then stopped and proven stopped exactly as in step 4, and the launch owner opens one terminal in the secondmate home's own Orca project.
-The republished record names that terminal, and only after it is published is the old tmux window closed.
-A failure before the record is published leaves the secondmate on tmux, where the ordinary rollback applies.
+A secondmate can move backends in the same transaction with `--backend`, and only two moves are supported: tmux to Orca (`--backend orca`) and Orca to Rex (`--backend rex`).
+The move is checked, and the new runtime proven ready, before the old agent is touched; for Rex that includes a reachable server at a supported API on a local `unix://` endpoint.
+A ship, a scout, or any other backend pair refuses there.
+The old agent is then stopped and proven stopped exactly as in step 4; an Orca terminal reads unreadable while the Orca app is closed, so that move refuses until Orca is open.
+The launch owner opens one endpoint in the secondmate home on the new backend: a terminal in the home's own Orca project, or a block in the home's own Rex session, placed as a fresh secondmate spawn places it.
+The republished record names that endpoint, and only after it is published is the old tmux window or Orca terminal closed; the home and its Orca project registration stay.
+A failure before the record is published closes the new endpoint and leaves the secondmate on its old backend with its record unchanged, where the ordinary rollback applies.
 
 ### Reclaiming a task whose endpoint is gone
 

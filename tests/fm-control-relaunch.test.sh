@@ -29,6 +29,8 @@ set -u
 . "$ROOT/bin/fm-trace-context-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-tasks-axi-lib.sh"
+# shellcheck source=tests/rex-fake-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/rex-fake-fixture.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SPAWN="$ROOT/bin/fm-spawn.sh"
@@ -2622,7 +2624,7 @@ test_spawn_relaunch_refuses_contradicting_flags() {
   printf 'zsh' > "$dir/fake/command"
   out=$(run_spawn "$dir" rl16 --relaunch --backend herdr); rc=$?
   expect_code 1 "$rc" "--backend should be refused alongside --relaunch"
-  assert_contains "$out" "recorded backend" "the refusal should name the recorded backend rule"
+  assert_contains "$out" "off its recorded tmux backend" "the refusal should name the recorded backend rule"
   out=$(run_spawn "$dir" rl16 --relaunch --scout); rc=$?
   expect_code 1 "$rc" "--scout should be refused alongside --relaunch"
   assert_contains "$out" "recorded kind" "the refusal should name the recorded kind rule"
@@ -2630,6 +2632,209 @@ test_spawn_relaunch_refuses_contradicting_flags() {
   expect_code 1 "$rc" "a project positional should be refused alongside --relaunch"
   assert_contains "$out" "takes the task id only" "the refusal should name the positional rule"
   pass "fm-spawn --relaunch: every identity axis comes from the record, and a contradicting flag refuses"
+}
+
+# --- secondmate backend move: orca -> rex ------------------------------------
+#
+# A secondmate recorded on Orca moves onto Rex through fm-spawn --relaunch
+# --backend rex. The fake Orca app holds the mate's one terminal, whose pty's
+# foreground process group (read through a fake `ps`) is a bare shell (`dead`)
+# or a harness (`alive`, with fake/orca-agent), and every Orca call fails while
+# fake/orca-app-closed exists, which is how a closed Orca app reads. A terminal
+# close snapshots the task record, so a test can prove the record was already
+# republished on Rex when the old terminal closed. Rex is the shared stateful
+# fake server, modelling a registered agent once the launch is sent.
+ORCA_MOVE_SHELL_PID=99999990
+ORCA_MOVE_AGENT_PID=99999991
+
+make_orca_move_case() {  # <name> <id> -> echoes the case dir
+  local id=$2 dir home sm
+  dir=$(new_case "$1" "$id")
+  home="$dir/home"
+  fm_git_worktree "$dir/proj" "$dir/smhome" "sm-$id"
+  mkdir -p "$dir/smhome/state" "$dir/smhome/data" "$dir/smhome/bin" "$home/data/$id"
+  printf '%s\n' "$id" > "$dir/smhome/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/smhome/AGENTS.md"
+  printf '# secondmate brief\n' > "$home/data/$id/brief.md"
+  sm=$(cd "$dir/smhome" && pwd -P)
+  {
+    echo "window=fm-$id"
+    echo "endpoint_task_id=$id"
+    echo "worktree=$dir/smhome"
+    echo "project=$dir/smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "backend=orca"
+    echo "orca_worktree_id=repo-sm::$sm"
+    echo "terminal=term-$id"
+    echo "home=$dir/smhome"
+  } > "$home/state/$id.meta"
+  cat > "$dir/fakebin/orca" <<SH
+#!/usr/bin/env bash
+D=\$FM_FAKE_DIR
+printf '%s\n' "\$*" >> "\$D/orca-log"
+[ ! -f "\$D/orca-app-closed" ] || exit 1
+case "\$1 \$2" in
+  'terminal show') printf '{"ok":true,"result":{"terminal":{"ptyId":"pty-sm","connected":true}}}\n' ;;
+  'diagnostics memory')
+    printf '{"ok":true,"result":{"worktrees":[{"worktreeId":"repo-sm::$sm","sessions":[{"sessionId":"pty-sm","pid":$ORCA_MOVE_SHELL_PID}]}]}}\n' ;;
+  'terminal close')
+    cp "\$FM_HOME/state/$id.meta" "\$D/meta-at-orca-close"
+    printf '{"ok":true}\n' ;;
+  'status --json') printf '{"ok":true,"result":{"runtime":{"reachable":true,"state":"ready"}}}\n' ;;
+  *) printf '{"ok":true,"result":{}}\n' ;;
+esac
+SH
+  cat > "$dir/fakebin/ps" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  '-A -o pid=,ppid=,pgid=,tpgid=,comm=')
+    if [ -f "\$FM_FAKE_DIR/orca-agent" ]; then
+      printf '%s 1 %s %s zsh\n%s %s %s %s claude\n' $ORCA_MOVE_SHELL_PID $ORCA_MOVE_SHELL_PID $ORCA_MOVE_AGENT_PID \
+        $ORCA_MOVE_AGENT_PID $ORCA_MOVE_SHELL_PID $ORCA_MOVE_AGENT_PID $ORCA_MOVE_AGENT_PID
+    else
+      printf '%s 1 %s %s zsh\n' $ORCA_MOVE_SHELL_PID $ORCA_MOVE_SHELL_PID $ORCA_MOVE_SHELL_PID
+    fi
+    exit 0 ;;
+  '-p $ORCA_MOVE_SHELL_PID -o args=') printf -- '-zsh\n'; exit 0 ;;
+  '-p $ORCA_MOVE_AGENT_PID -o args=') printf 'claude\n'; exit 0 ;;
+esac
+exec /bin/ps "\$@"
+SH
+  chmod +x "$dir/fakebin/orca" "$dir/fakebin/ps"
+  make_rex_fake "$dir/rx"
+  : > "$dir/rx/fake/agent-on-send"
+  printf 'claude\n' > "$dir/rx/fake/harness"
+  printf '%s' "$sm" > "$dir/rx/fake/cwd"
+  printf '%s\n' "$dir"
+}
+
+run_move_spawn() {  # <case-dir> <args...>
+  local dir=$1; shift
+  mkdir -p "$dir/user-home"
+  env -u HERDR_ENV -u HERDR_PANE_ID -u HERDR_SESSION -u HERDR_SOCKET_PATH \
+    -u HERDR_TAB_ID -u HERDR_WORKSPACE_ID \
+    -u TERM_PROGRAM -u REX_SESSION -u REX_BLOCK -u REX_SERVER \
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+    HOME="$dir/user-home" CLAUDE_CONFIG_DIR='' \
+    FM_SPAWN_NO_GUARD=1 GROK_HOME="$dir/grokhome" \
+    REX_BIN_DIR="$dir/rx/bin" FM_REX_FAKE_DIR="$dir/rx/fake" \
+    FM_BACKEND_REX_BUNDLE_BIN="$dir/no-bundle/rex" FM_REX_FAKE_DEAD_PID="$ORCA_MOVE_SHELL_PID" \
+    FM_REX_FAKE_ENDPOINT="${FM_REX_FAKE_ENDPOINT:-unix:///fake/rex.sock}" \
+    FM_REAL_MV="${FM_REAL_MV:-}" FM_FAKE_META_PUBLISH_MV_FAIL="${FM_FAKE_META_PUBLISH_MV_FAIL:-}" \
+    "$SPAWN" "$@" 2>&1
+}
+
+rex_block_count() {  # <case-dir>
+  jq '[.sessions[].windows[]?.blocks[]?] | length' "$1/rx/fake/state.json" 2>/dev/null || printf '0'
+}
+
+# A refused or failed move leaves the mate exactly where it was.
+assert_mate_left_on_orca() {  # <case-dir> <id> <meta-before-file> <msg>
+  cmp -s "$3" "$1/home/state/$2.meta" || fail "$4: the task record changed"
+  assert_no_grep 'terminal close' "$1/fake/orca-log" "$4: the Orca terminal was closed"
+  [ "$(rex_block_count "$1")" = 0 ] || fail "$4: a Rex block was left open"
+}
+
+test_secondmate_moves_from_orca_to_rex() {
+  local dir out rc meta block sid sm_label
+  dir=$(make_orca_move_case orca-rex sm8)
+  meta="$dir/home/state/sm8.meta"
+  out=$(run_move_spawn "$dir" sm8 --relaunch --backend rex); rc=$?
+  expect_code 0 "$rc" "an orca secondmate whose agent reads dead should move to rex"$'\n'"$out"
+  [ "$(meta_field "$dir" sm8 backend)" = rex ] || fail "the republished record should name backend=rex"
+  block=$(meta_field "$dir" sm8 rex_block_id)
+  sid=$(meta_field "$dir" sm8 rex_session_id)
+  [ -n "$block" ] && [ -n "$sid" ] && [ -n "$(meta_field "$dir" sm8 rex_window_id)" ] \
+    || fail "the republished record should carry the rex session, window, and block ids"
+  assert_equals "unix:///fake/rex.sock" "$(meta_field "$dir" sm8 rex_server)" "the record should carry the rex server"
+  assert_equals "${sid#session:}:${block#block:}" "$(meta_field "$dir" sm8 window)" "window= should name the new rex block"
+  assert_no_regex '^(orca_worktree_id|terminal)=' "$meta" "no Orca endpoint key may survive the move"
+  assert_equals "$dir/smhome" "$(meta_field "$dir" sm8 home)" "the secondmate home must stay recorded"
+  sm_label=$(jq -r --arg s "$sid" '.sessions[] | select(.session_id == $s) | .label' "$dir/rx/fake/state.json")
+  case "$sm_label" in
+    2ndmate-sm8-*) ;;
+    *) fail "the block should open in the secondmate home's own Rex session, got '$sm_label'" ;;
+  esac
+  assert_equals 1 "$(rex_block_count "$dir")" "the move should open exactly one Rex block"
+  assert_grep 'terminal close --terminal term-sm8' "$dir/fake/orca-log" "the old Orca terminal should be closed"
+  grep -qx 'backend=rex' "$dir/fake/meta-at-orca-close" 2>/dev/null \
+    || fail "the old Orca terminal must close only after the record was republished on rex"
+  assert_no_regex 'worktree (rm|remove)|setup-delete|repo (rm|remove)' "$dir/fake/orca-log" \
+    "the move must never remove the home's Orca project or worktree"
+  [ -d "$dir/smhome" ] || fail "the move must keep the secondmate home"
+  pass "fm-spawn --relaunch --backend rex: an orca secondmate rebinds to one rex block and its orca terminal closes after publish"
+}
+
+test_orca_to_rex_move_refuses_an_agent_not_proven_stopped() {
+  local dir out rc
+  dir=$(make_orca_move_case orca-rex-alive sm9)
+  cp "$dir/home/state/sm9.meta" "$dir/meta.before"
+  : > "$dir/fake/orca-agent"
+  out=$(run_move_spawn "$dir" sm9 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "a live orca agent must refuse the move"$'\n'"$out"
+  assert_contains "$out" "reads 'alive'" "the refusal should name the live agent"
+  assert_mate_left_on_orca "$dir" sm9 "$dir/meta.before" "a live-agent refusal"
+  rm -f "$dir/fake/orca-agent"
+  : > "$dir/fake/orca-app-closed"
+  out=$(run_move_spawn "$dir" sm9 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "an unreadable orca terminal must refuse the move"$'\n'"$out"
+  assert_contains "$out" "open the Orca app" "the refusal should name the remedy for a closed Orca app"
+  assert_mate_left_on_orca "$dir" sm9 "$dir/meta.before" "a closed-Orca refusal"
+  pass "fm-spawn --relaunch --backend rex: an orca agent that is alive or unreadable refuses with the mate left on orca"
+}
+
+test_orca_to_rex_move_refuses_an_unready_rex_runtime() {
+  local dir out rc
+  dir=$(make_orca_move_case orca-rex-down sm10)
+  cp "$dir/home/state/sm10.meta" "$dir/meta.before"
+  : > "$dir/rx/fake/unreachable"
+  out=$(run_move_spawn "$dir" sm10 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "an unreachable rex server must refuse the move"$'\n'"$out"
+  assert_contains "$out" "Rex server could not be reached" "the refusal should name the unreachable server"
+  assert_mate_left_on_orca "$dir" sm10 "$dir/meta.before" "an unreachable-Rex refusal"
+  rm -f "$dir/rx/fake/unreachable"
+  out=$(FM_REX_FAKE_ENDPOINT=tcp://rex.example:8723 run_move_spawn "$dir" sm10 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "a rex server not proven local must refuse the move"$'\n'"$out"
+  assert_contains "$out" "not proven to be on this machine" "the refusal should name the locality rule"
+  assert_mate_left_on_orca "$dir" sm10 "$dir/meta.before" "a non-local-Rex refusal"
+  pass "fm-spawn --relaunch --backend rex: an unready or non-local rex runtime refuses with the mate left on orca"
+}
+
+test_orca_to_rex_move_closes_its_block_when_publication_fails() {
+  local dir out rc real_mv
+  dir=$(make_orca_move_case orca-rex-publish sm11)
+  cp "$dir/home/state/sm11.meta" "$dir/meta.before"
+  real_mv=$(command -v mv)
+  make_mv_failure_stub "$dir"
+  out=$(FM_REAL_MV="$real_mv" FM_FAKE_META_PUBLISH_MV_FAIL="$dir/home/state/sm11.meta" \
+    run_move_spawn "$dir" sm11 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "a failed publication must fail the move"$'\n'"$out"
+  assert_grep 'block close' "$dir/rx/fake/log" "the move should have opened a Rex block for the abort cleanup to close"
+  assert_mate_left_on_orca "$dir" sm11 "$dir/meta.before" "a failed publication"
+  pass "fm-spawn --relaunch --backend rex: a failed publication closes the new rex block and leaves the mate on orca"
+}
+
+test_backend_moves_other_than_the_supported_pairs_refuse() {
+  local dir out rc
+  dir=$(make_orca_move_case orca-herdr sm12)
+  cp "$dir/home/state/sm12.meta" "$dir/meta.before"
+  out=$(run_move_spawn "$dir" sm12 --relaunch --backend herdr); rc=$?
+  expect_code 1 "$rc" "a secondmate orca-to-herdr move must refuse"$'\n'"$out"
+  assert_contains "$out" "the supported backend moves are a secondmate from tmux to orca or from orca to rex" \
+    "the refusal should name the supported moves"
+  assert_mate_left_on_orca "$dir" sm12 "$dir/meta.before" "an orca-to-herdr refusal"
+  sed 's/^kind=secondmate$/kind=ship/' "$dir/meta.before" > "$dir/home/state/sm12.meta"
+  cp "$dir/home/state/sm12.meta" "$dir/meta.ship"
+  out=$(run_move_spawn "$dir" sm12 --relaunch --backend rex); rc=$?
+  expect_code 1 "$rc" "a ship orca-to-rex move must refuse"$'\n'"$out"
+  assert_contains "$out" "would move ship sm12 off its recorded orca backend" "the ship refusal should name the move rule"
+  assert_mate_left_on_orca "$dir" sm12 "$dir/meta.ship" "a ship orca-to-rex refusal"
+  pass "fm-spawn --relaunch --backend: only a secondmate's tmux-to-orca or orca-to-rex move is accepted"
 }
 
 test_spawn_relaunch_refuses_an_unrecorded_task() {
@@ -3375,6 +3580,11 @@ test_spawn_relaunch_keeps_its_early_meta_lock_continuous
 test_spawn_relaunch_refuses_a_pending_authoritative_close
 test_spawn_relaunch_refuses_contradicting_flags
 test_spawn_relaunch_refuses_an_unrecorded_task
+test_secondmate_moves_from_orca_to_rex
+test_orca_to_rex_move_refuses_an_agent_not_proven_stopped
+test_orca_to_rex_move_refuses_an_unready_rex_runtime
+test_orca_to_rex_move_closes_its_block_when_publication_fails
+test_backend_moves_other_than_the_supported_pairs_refuse
 test_spawn_relaunch_refuses_a_pane_outside_the_worktree
 test_tmux_refuses_a_window_missing_from_its_session
 test_tmux_refuses_a_session_that_cannot_be_found

@@ -21,7 +21,8 @@
 # (holding a session id: that session's view exits 0 with truncated JSON), `close-noop`
 # (a close that leaves the block alive), and `do-fail` (`do` exits 3 before
 # subscribing). Per-block canned reads live in fake/process/<uuid>.json,
-# fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt.
+# fake/status/<uuid>.json, fake/capture/<uuid>.txt and fake/capture/<uuid>.vt;
+# fake/cwd sets the cwd every bare-shell foreground reports (default /tmp).
 # `do` stands in for the bounded event reader: it prints "@subscribed", then
 # replays fake/events (a `sleep N` line pauses), and exits 0.
 #
@@ -205,7 +206,7 @@ case "$cmd:$sub" in
           h=$(cat "$D/harness" 2>/dev/null || printf 'codex')
           printf '{"foreground":{"pid":4242,"name":"%s","path":"/usr/bin/%s","argv0":"%s","cwd":"/tmp"},"ancestors":[{"pid":99,"name":"bash"}],"last_exit":null}\n' "$h" "$h" "$h"
         else
-          printf '{"foreground":{"pid":%s,"name":"zsh","path":"/bin/zsh","argv0":"-zsh","cwd":"/tmp"},"ancestors":[],"last_exit":null}\n' "${FM_REX_FAKE_DEAD_PID:-99999999}"
+          printf '{"foreground":{"pid":%s,"name":"zsh","path":"/bin/zsh","argv0":"-zsh","cwd":"%s"},"ancestors":[],"last_exit":null}\n' "${FM_REX_FAKE_DEAD_PID:-99999999}" "$(cat "$D/cwd" 2>/dev/null || printf '/tmp')"
         fi ;;
       program_status)
         if [ -f "$D/status/$u.json" ]; then cat "$D/status/$u.json"; else printf '{"records":[]}\n'; fi ;;

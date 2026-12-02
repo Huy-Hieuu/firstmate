@@ -393,6 +393,29 @@ fm_control_backend_relaunch_supported() {  # <backend>
   fm_control_backend_capable "${1-}" relaunch
 }
 
+# The relaunch backend moves: a secondmate from tmux to orca, or from orca to
+# rex. Every other kind or backend pair is refused before anything is stopped.
+# bin/fm-control.sh and bin/fm-spawn.sh --relaunch both gate on this answer.
+# shellcheck disable=SC2034  # read by the scripts that source this library
+FM_CONTROL_BACKEND_MOVES='the supported backend moves are a secondmate from tmux to orca or from orca to rex'
+fm_control_backend_move_supported() {  # <kind> <from-backend> <to-backend>
+  [ "${1-}" = secondmate ] || return 1
+  case "${2-}>${3-}" in
+    'tmux>orca' | 'orca>rex') return 0 ;;
+  esac
+  return 1
+}
+
+# fm_control_backend_move_ready: prove the move's target runtime can host the
+# replacement before the old agent is touched. Rex also needs its server up at
+# a supported API and local to this machine (docs/rex-backend.md).
+fm_control_backend_move_ready() {  # <to-backend>
+  fm_backend_validate_spawn "$1" || return 1
+  fm_backend_source "$1" || return 1
+  fm_backend_runtime_check "$1" || return 1
+  [ "$1" != rex ] || { fm_backend_rex_container_ensure && fm_backend_rex_local_server_ensure; }
+}
+
 # Whether a raw fm_backend_agent_state reading on <backend> goes through
 # fm_control_endpoint_absence_verdict before a recovery verb (exit, relaunch)
 # acts or refuses. `missing` always does. A Rex `unreadable` does too: Rex's

@@ -6,7 +6,7 @@
 #        fm-control.sh <task-id> exit
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
-#                                         [--backend orca]
+#                                         [--backend orca|rex]
 #                                         (--note <text> | --note-file <path>)
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
@@ -100,12 +100,15 @@
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
 #              (fm_control_backend_relaunch_supported).
-#              --backend orca moves a secondmate recorded on tmux onto Orca:
-#              the old agent is stopped and proven stopped exactly as for any
-#              relaunch, then the launch owner opens a terminal in the home's
-#              Orca project, republishes the record on it, and closes the old
-#              tmux window. It is the one supported backend move; any other
-#              kind or backend pair is refused before anything is stopped.
+#              --backend moves a secondmate to another backend: tmux -> orca
+#              or orca -> rex (fm_control_backend_move_supported). The target
+#              runtime is proven ready and the old agent is stopped and proven
+#              stopped exactly as for any relaunch; the launch owner then opens
+#              one endpoint in the home on the new backend, republishes the
+#              record on it, and only then closes the old terminal or window.
+#              Any other kind or backend pair is refused before anything is
+#              stopped. An Orca terminal reads unreadable while the Orca app
+#              is closed, so the move refuses until Orca is open.
 #              --note is required for a ship or scout, whose replacement
 #              inherits the local copy but none of the conversation; a
 #              secondmate reconciles its own home's records at startup, so its
@@ -430,6 +433,14 @@ agent_state() {
   fm_backend_agent_state "$BACKEND" "$T"
 }
 
+# orca_unreadable_remedy <state>: the remedy suffix for a refusal on an Orca
+# endpoint that reads unreadable, which is how every terminal reads while the
+# Orca app is closed.
+orca_unreadable_remedy() {  # <state>
+  [ "$BACKEND" = orca ] && [ "$1" = unreadable ] || return 0
+  printf '; open the Orca app so its terminals can be read, then retry'
+}
+
 busy_verdict() {
   fm_busy_classify_meta "$META" "$ID" "$STATE"
 }
@@ -738,7 +749,7 @@ do_exit() {
     alive) ;;
     *)
       fm_control_absence_recheck_applies "$BACKEND" "$state" \
-        || die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint"
+        || die "task $ID's endpoint reads '$state' rather than a positively classified state; refusing to send a lifecycle command into an unattributed endpoint$(orca_unreadable_remedy "$state")"
       # `missing` on its own is not a finding about the endpoint: it conflates
       # "destroyed" with "unreachable from this seat". Route it through the
       # control plane's one absence proof - the same one the relaunch gate uses
@@ -1248,15 +1259,13 @@ do_relaunch() {
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
-  # The one supported backend move (header): checked, and the Orca runtime
-  # proven ready, before the old agent is touched. The launch owner repeats
-  # the same check against the record it locks.
+  # A supported backend move (header): checked, and the target runtime proven
+  # ready, before the old agent is touched. The launch owner repeats the same
+  # check against the record it locks.
   if [ "$BACKEND_SET" = 1 ] && [ "$NEW_BACKEND" != "$BACKEND" ]; then
-    [ "$KIND" = secondmate ] && [ "$BACKEND" = tmux ] && [ "$NEW_BACKEND" = orca ] \
-      || die "relaunch --backend $NEW_BACKEND would move $KIND $ID off its recorded $BACKEND backend; the only supported backend move is a secondmate from tmux to orca"
-    fm_backend_validate_spawn "$NEW_BACKEND" || exit 1
-    fm_backend_source "$NEW_BACKEND" || exit 1
-    fm_backend_runtime_check "$NEW_BACKEND" || exit 1
+    fm_control_backend_move_supported "$KIND" "$BACKEND" "$NEW_BACKEND" \
+      || die "relaunch --backend $NEW_BACKEND would move $KIND $ID off its recorded $BACKEND backend; $FM_CONTROL_BACKEND_MOVES"
+    fm_control_backend_move_ready "$NEW_BACKEND" || exit 1
     TARGET_BACKEND=$NEW_BACKEND
   fi
   resolve_relaunch_profile
