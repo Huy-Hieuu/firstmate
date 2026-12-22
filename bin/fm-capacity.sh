@@ -1103,7 +1103,9 @@ add_constraint() {  # <name> <reason> [published reason, default the reason]
 }
 if [ "$basis" = probe ]; then
   # In auto mode the gates own cpu, with hysteresis, and the budget owns memory and disk.
-  [ "$probe_cpu" -eq 0 ] || [ "$cap_mode" = auto ] || add_constraint cpu "cpu: load $load1 on $cores cores"
+  # A configured max-load1 replaces the load-per-core default; its own check is below.
+  [ "$probe_cpu" -eq 0 ] || [ "$cap_mode" = auto ] || [ -n "$max_load1" ] ||
+    add_constraint cpu "cpu: load $load1 on $cores cores"
   [ "$probe_mem" -eq 0 ] || [ "$cap_mode" = auto ] || add_constraint memory "memory: $mem_free_pct% free"
   [ "$probe_disk" -eq 0 ] || [ "$cap_mode" = auto ] || add_constraint disk "disk: $disk_free_mb MB free"
 fi
